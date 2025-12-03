@@ -1,0 +1,27 @@
+.pageWrapper {
+    min-height: 100vh;
+    background-color: #f8f9fa;
+    display: flex;
+    flex-direction: column;
+}
+
+/* dashboard container */
+.dashboardContainer {
+    max-width: 1200px;
+    margin: 100px auto 40px;
+    padding: 0 20px;
+    width: 100%;
+    flex: 1;
+}
+
+.logoutButton {
+    text-transform: none !important;
+    padding: 10px 24px !important;
+    background-color: #3c91f3ff;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+/* add other styles from your Dashboard.module.css as needed */
