@@ -6,28 +6,131 @@ import { CheckCircle, XCircle, HelpCircle, Clock, Target, BookOpen, TrendingUp, 
 import { QuizSessionContext } from "../../context/QuizSessionContext";
 import analyzeResponses from "@/app/workload/GenerateReport";
 import Footer from "@/components/Footer/Footer.component";
-import { ref, set } from "firebase/database";
+import { ref, set, get } from "firebase/database";
 import { firebaseDatabase } from "@/backend/firebaseHandler";
 import { useRouter } from "next/navigation";
-import { Button, Dialog, DialogTitle, DialogContent, IconButton } from "@mui/material";
+import { Button, Dialog, DialogTitle, DialogContent, IconButton, CircularProgress, TextField, MenuItem, Link as MuiLink } from "@mui/material";
+import { useAuth } from "@/context/AuthContext";
 
 const QuizResult = () => {
 
     const [quizSession, setQuizSession] = useContext(QuizSessionContext);
+    const { user, userData } = useAuth();
     const router = useRouter();
-    const { summary, topicFeedback, perQuestionReport, learningPlanSummary } = analyzeResponses(quizSession?.questionPaper, quizSession?.userDetails?.grade);
+
+    const [reportState, setReportState] = useState(null);
+    const [loadingReport, setLoadingReport] = useState(true);
+
+    useEffect(() => {
+        const loadReport = async () => {
+            try {
+                // Case 1: We have an in-memory quizSession with questionPaper (coming directly from quiz)
+                if (quizSession?.questionPaper && quizSession?.userDetails?.grade) {
+                    const computed = analyzeResponses(quizSession.questionPaper, quizSession.userDetails.grade);
+                    setReportState({
+                        summary: computed.summary,
+                        topicFeedback: computed.topicFeedback,
+                        perQuestionReport: computed.perQuestionReport,
+                        learningPlanSummary: computed.learningPlanSummary,
+                    });
+                    return;
+                }
+
+                // Case 2: Revisit results later: fetch stored report for active child from Firebase
+                if (!user || !user.phoneNumber || !userData?.children) {
+                    return;
+                }
+
+                const phoneNumber = user.phoneNumber.slice(-10);
+                const children = userData.children;
+                const childKeys = Object.keys(children);
+                if (childKeys.length === 0) return;
+
+                let activeChildId = childKeys[0];
+                if (childKeys.length > 1 && typeof window !== "undefined") {
+                    const storedChildId = window.localStorage.getItem(`activeChild_${phoneNumber}`);
+                    if (storedChildId && childKeys.includes(storedChildId)) {
+                        activeChildId = storedChildId;
+                    }
+                }
+
+                const reportRef = ref(firebaseDatabase, `NMD_2025/Reports/${phoneNumber}/${activeChildId}`);
+                const snapshot = await get(reportRef);
+                if (!snapshot.exists()) {
+                    return;
+                }
+
+                const data = snapshot.val();
+                let parsed = {};
+                try {
+                    parsed = data.generalFeedbackStringified ? JSON.parse(data.generalFeedbackStringified) : {};
+                } catch (e) {
+                    parsed = {};
+                }
+
+                setReportState({
+                    summary: data.summary,
+                    topicFeedback: parsed.topicFeedback || {},
+                    perQuestionReport: parsed.perQuestionReport || [],
+                    learningPlanSummary: parsed.learningPlanSummary || "",
+                });
+            } finally {
+                setLoadingReport(false);
+            }
+        };
+
+        loadReport();
+    }, [quizSession, user, userData]);
+
+    const rawSummary = reportState?.summary || {
+        totalQuestions: 0,
+        attempted: 0,
+        correct: 0,
+        wrong: 0,
+        accuracyPercent: 0,
+    };
+
+    // Ensure accuracy is based on totalQuestions (e.g., 30/30 -> 100%)
+    const summary = {
+        ...rawSummary,
+        accuracyPercent:
+            rawSummary.totalQuestions > 0
+                ? Math.round((rawSummary.correct / rawSummary.totalQuestions) * 100)
+                : 0,
+    };
+
+    const topicFeedback = reportState?.topicFeedback || {};
+    const perQuestionReport = reportState?.perQuestionReport || [];
+    const learningPlanSummary = reportState?.learningPlanSummary || "";
     const notAttempted = summary.totalQuestions - summary.attempted;
 
     // Modal states
     const [topicModalOpen, setTopicModalOpen] = useState(false);
     const [questionModalOpen, setQuestionModalOpen] = useState(false);
 
+    // Tutor booking dialog state
+    const [tutorDialogOpen, setTutorDialogOpen] = useState(false);
+    const [tutorSubmitting, setTutorSubmitting] = useState(false);
+    const [tutorSuccess, setTutorSuccess] = useState("");
+    const [tutorError, setTutorError] = useState("");
+    const [tutorForm, setTutorForm] = useState({
+        parentName: "",
+        studentName: "",
+        grade: "",
+        phone: "",
+        preferredDate: "",
+        preferredTimeSlot: "",
+        mode: "Online",
+        notes: "",
+    });
+
     useEffect(() => {
         if (!quizSession?.questionPaper) {
             return;
         }
         const phoneNumber = quizSession?.userDetails?.phoneNumber ? quizSession.userDetails.phoneNumber.slice(-10) : "";
-        const reportRef = ref(firebaseDatabase, `NMD_2025/Reports/${phoneNumber}`);
+        const childId = quizSession?.userDetails?.childId || "default";
+        const reportRef = ref(firebaseDatabase, `NMD_2025/Reports/${phoneNumber}/${childId}`);
         set(reportRef, {
             summary,
             generalFeedbackStringified: JSON.stringify({
@@ -41,7 +144,7 @@ const QuizResult = () => {
         }).catch((error) => {
             console.error("Error saving report:", error);
         });
-    }, [quizSession.questionPaper]);
+    }, [quizSession?.questionPaper, summary, topicFeedback, perQuestionReport, learningPlanSummary]);
 
     const parseLearningPlan = (text) => {
         const parts = text.split("Time Tip:");
@@ -55,6 +158,209 @@ const QuizResult = () => {
 
     const learningPlan = parseLearningPlan(learningPlanSummary);
 
+    // Determine which student's identity to show in the header.
+    let displayName = quizSession?.userDetails?.name || "";
+    let displayGrade = quizSession?.userDetails?.grade || "";
+    let displayPhone = quizSession?.userDetails?.phoneNumber || "";
+
+    if ((!displayName || !displayGrade) && user && userData?.children) {
+        const phoneNumber = user.phoneNumber ? user.phoneNumber.slice(-10) : "";
+        const children = userData.children;
+        const childKeys = Object.keys(children);
+        if (childKeys.length > 0) {
+            let activeChildId = childKeys[0];
+            if (childKeys.length > 1 && typeof window !== "undefined") {
+                const storedChildId = window.localStorage.getItem(`activeChild_${phoneNumber}`);
+                if (storedChildId && childKeys.includes(storedChildId)) {
+                    activeChildId = storedChildId;
+                }
+            }
+            const activeChild = children[activeChildId];
+            if (activeChild) {
+                displayName = activeChild.name || displayName;
+                displayGrade = activeChild.grade || displayGrade;
+                displayPhone = phoneNumber || displayPhone;
+            }
+        }
+    }
+
+    const handleOpenTutorDialog = () => {
+        setTutorSuccess("");
+        setTutorError("");
+
+        setTutorForm({
+            parentName: displayName || "",
+            studentName: displayName || "",
+            grade: displayGrade || "",
+            phone: displayPhone || (user?.phoneNumber ? user.phoneNumber.slice(-10) : ""),
+            preferredDate: "",
+            preferredTimeSlot: "",
+            mode: "Online",
+            notes: "",
+        });
+
+        setTutorDialogOpen(true);
+    };
+
+    const handleTutorFieldChange = (field) => (event) => {
+        const value = event.target.value;
+        setTutorForm((prev) => ({ ...prev, [field]: value }));
+    };
+
+    const [statusDialogOpen, setStatusDialogOpen] = useState(false);
+    const [statusLoading, setStatusLoading] = useState(false);
+    const [latestBooking, setLatestBooking] = useState(null);
+
+    const [tutorSuccessDialogOpen, setTutorSuccessDialogOpen] = useState(false);
+
+    const handleSubmitTutorBooking = async (event) => {
+        event.preventDefault();
+        setTutorSuccess("");
+        setTutorError("");
+
+        if (!tutorForm.preferredDate || !tutorForm.preferredTimeSlot) {
+            setTutorError("Please choose a preferred date and time slot.");
+            return;
+        }
+
+        try {
+            setTutorSubmitting(true);
+
+            let phoneKey = "";
+            if (quizSession?.userDetails?.phoneNumber) {
+                phoneKey = quizSession.userDetails.phoneNumber.slice(-10);
+            } else if (user?.phoneNumber) {
+                phoneKey = user.phoneNumber.slice(-10);
+            }
+
+            let childId = quizSession?.userDetails?.childId || "default";
+            if (!quizSession?.userDetails?.childId && userData?.children) {
+                const children = userData.children;
+                const childKeys = Object.keys(children);
+                if (childKeys.length > 0) {
+                    let activeChildId = childKeys[0];
+                    if (childKeys.length > 1 && typeof window !== "undefined") {
+                        const storedChildId = window.localStorage.getItem(`activeChild_${phoneKey}`);
+                        if (storedChildId && childKeys.includes(storedChildId)) {
+                            activeChildId = storedChildId;
+                        }
+                    }
+                    childId = activeChildId;
+                }
+            }
+
+            const bookingId = `${childId}_${Date.now()}`;
+            const bookingRef = ref(firebaseDatabase, `NMD_2025/TutorBookings/${phoneKey}/${bookingId}`);
+
+            const bookingPayload = {
+                parentName: tutorForm.parentName,
+                studentName: tutorForm.studentName,
+                grade: tutorForm.grade,
+                phone: tutorForm.phone,
+                preferredDate: tutorForm.preferredDate,
+                preferredTimeSlot: tutorForm.preferredTimeSlot,
+                mode: tutorForm.mode,
+                notes: tutorForm.notes,
+                reportSummary: summary,
+                createdAt: new Date().toISOString(),
+            };
+
+            await set(bookingRef, bookingPayload);
+
+            // Also send to Google Apps Script webhook (for Sheets + email) in the background.
+            // This is fire-and-forget so any network issue does not affect the user flow.
+            const webhookUrl = process.env.NEXT_PUBLIC_TUTOR_BOOKING_WEBHOOK;
+            if (webhookUrl) {
+                fetch(webhookUrl, {
+                    method: "POST",
+                    headers: {
+                        // Use text/plain to avoid CORS preflight; Apps Script will still
+                        // receive the raw JSON string in e.postData.contents.
+                        "Content-Type": "text/plain;charset=utf-8",
+                    },
+                    body: JSON.stringify({
+                        parentName: bookingPayload.parentName,
+                        studentName: bookingPayload.studentName,
+                        grade: bookingPayload.grade,
+                        phone: bookingPayload.phone,
+                        preferredDate: bookingPayload.preferredDate,
+                        preferredTimeSlot: bookingPayload.preferredTimeSlot,
+                        mode: bookingPayload.mode,
+                        notes: bookingPayload.notes,
+                    }),
+                }).catch((err) => {
+                    console.error("Error sending booking to Google Sheets webhook:", err);
+                });
+            }
+
+            setTutorSuccess("Request submitted. Our academic counselor will contact you shortly.");
+            setTutorDialogOpen(false);
+            setTutorSuccessDialogOpen(true);
+        } catch (error) {
+            console.error("Error saving tutor booking:", error);
+            setTutorError("Something went wrong while submitting your request. Please try again.");
+        } finally {
+            setTutorSubmitting(false);
+        }
+    };
+
+    const handleOpenStatusDialog = async () => {
+        setStatusLoading(true);
+        setLatestBooking(null);
+        setStatusDialogOpen(true);
+
+        try {
+            let phoneKey = "";
+            if (quizSession?.userDetails?.phoneNumber) {
+                phoneKey = quizSession.userDetails.phoneNumber.slice(-10);
+            } else if (user?.phoneNumber) {
+                phoneKey = user.phoneNumber.slice(-10);
+            }
+
+            if (!phoneKey) {
+                setStatusLoading(false);
+                return;
+            }
+
+            const bookingsRef = ref(firebaseDatabase, `NMD_2025/TutorBookings/${phoneKey}`);
+            const snapshot = await get(bookingsRef);
+            if (!snapshot.exists()) {
+                setStatusLoading(false);
+                return;
+            }
+
+            const data = snapshot.val() || {};
+            const entries = Object.entries(data);
+            if (entries.length === 0) {
+                setStatusLoading(false);
+                return;
+            }
+
+            const sorted = entries
+                .map(([id, value]) => ({ id, ...value }))
+                .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+            setLatestBooking(sorted[0]);
+        } catch (error) {
+            console.error("Error loading tutor booking status:", error);
+        } finally {
+            setStatusLoading(false);
+        }
+    };
+
+    if (loadingReport && !reportState) {
+        return (
+            <div className={Styles.quizResultContainer}>
+                <Navigation />
+                <div className={Styles.loadingWrapper}>
+                    <CircularProgress />
+                    <span>Loading report...</span>
+                </div>
+                <Footer />
+            </div>
+        );
+    }
+
     return (
         <div className={Styles.quizResultContainer}>
             <Navigation />
@@ -65,11 +371,11 @@ const QuizResult = () => {
                 <header className={Styles.heroSection}>
                     <div className={Styles.heroContent}>
                         <div className={Styles.userInfo}>
-                            <span className={Styles.userName}>{quizSession?.userDetails?.name}</span>
+                            <span className={Styles.userName}>{displayName}</span>
                             <span className={Styles.divider}>•</span>
-                            <span>{quizSession?.userDetails?.grade}</span>
+                            <span>{displayGrade}</span>
                             <span className={Styles.divider}>•</span>
-                            <span>{quizSession?.userDetails?.phoneNumber}</span>
+                            <span>{displayPhone}</span>
                         </div>
                         <h1 className={Styles.mainTitle}>Quiz Results</h1>
                         <p className={Styles.subtitle}>Math Skill Report – Number Series</p>
@@ -96,7 +402,7 @@ const QuizResult = () => {
                         </div>
                         <div className={Styles.scoreDetails}>
                             <div className={Styles.scoreItem}>
-                                <span className={Styles.scoreValue}>{summary.correct}/{summary.attempted}</span>
+                                <span className={Styles.scoreValue}>{summary.correct}/{summary.totalQuestions}</span>
                                 <span className={Styles.scoreLabel}>Correct Answers</span>
                             </div>
                         </div>
@@ -165,6 +471,16 @@ const QuizResult = () => {
                             <span className={Styles.buttonDesc}>Detailed question analysis</span>
                         </div>
                     </Button>
+                    <Button
+                        className={`${Styles.actionButton} ${Styles.tutorActionButton}`}
+                        onClick={handleOpenTutorDialog}
+                        startIcon={<BookOpen />}
+                    >
+                        <div className={Styles.buttonContent}>
+                            <span className={Styles.buttonTitle}>Learn with Tutor</span>
+                            <span className={Styles.buttonDesc}>Book a 1:1 slot with our math tutor</span>
+                        </div>
+                    </Button>
                 </section>
 
                 {/* Learning Plan */}
@@ -197,6 +513,18 @@ const QuizResult = () => {
                                 </ul>
                             </div>
                         )}
+                    </div>
+
+                    <div className={Styles.tutorStatusInline}>
+                        <span className={Styles.tutorHelper}>Already requested a tutor?</span>
+                        <MuiLink
+                            component="button"
+                            type="button"
+                            className={Styles.tutorStatusLink}
+                            onClick={handleOpenStatusDialog}
+                        >
+                            View booking status
+                        </MuiLink>
                     </div>
                 </section>
 
@@ -258,6 +586,199 @@ const QuizResult = () => {
                 </DialogContent>
             </Dialog>
 
+            {/* Tutor Booking Success Modal */}
+            <Dialog
+                open={tutorSuccessDialogOpen}
+                onClose={() => setTutorSuccessDialogOpen(false)}
+                maxWidth="xs"
+                fullWidth
+                PaperProps={{
+                    className: Styles.modal,
+                }}
+            >
+                <DialogTitle className={Styles.modalHeader}>
+                    <div className={Styles.modalTitleWrapper}>
+                        <BookOpen className={Styles.modalIcon} />
+                        <span>Request Submitted</span>
+                    </div>
+                    <IconButton onClick={() => setTutorSuccessDialogOpen(false)} className={Styles.closeButton}>
+                        <X size={20} />
+                    </IconButton>
+                </DialogTitle>
+                <DialogContent className={Styles.modalContent}>
+                    <p className={Styles.tutorSuccessMessage}>{tutorSuccess}</p>
+                </DialogContent>
+            </Dialog>
+
+            {/* Tutor Booking Status Modal */}
+            <Dialog
+                open={statusDialogOpen}
+                onClose={() => setStatusDialogOpen(false)}
+                maxWidth="sm"
+                fullWidth
+                PaperProps={{
+                    className: Styles.modal,
+                }}
+            >
+                <DialogTitle className={Styles.modalHeader}>
+                    <div className={Styles.modalTitleWrapper}>
+                        <BookOpen className={Styles.modalIcon} />
+                        <span>Your Tutor Booking</span>
+                    </div>
+                    <IconButton onClick={() => setStatusDialogOpen(false)} className={Styles.closeButton}>
+                        <X size={20} />
+                    </IconButton>
+                </DialogTitle>
+                <DialogContent className={Styles.modalContent}>
+                    {statusLoading && (
+                        <div className={Styles.loadingWrapper}>
+                            <CircularProgress size={20} />
+                            <span>Loading your latest booking...</span>
+                        </div>
+                    )}
+                    {!statusLoading && !latestBooking && (
+                        <p className={Styles.tutorHelper}>No tutor booking found yet for this number.</p>
+                    )}
+                    {!statusLoading && latestBooking && (
+                        <div className={Styles.tutorStatusCard}>
+                            <h3 className={Styles.sectionTitle}>Latest request</h3>
+                            <p className={Styles.tutorStatusLine}><strong>Student:</strong> {latestBooking.studentName} (Grade {latestBooking.grade})</p>
+                            <p className={Styles.tutorStatusLine}><strong>Preferred date:</strong> {latestBooking.preferredDate}</p>
+                            <p className={Styles.tutorStatusLine}><strong>Time slot:</strong> {latestBooking.preferredTimeSlot}</p>
+                            <p className={Styles.tutorStatusLine}><strong>Mode:</strong> {latestBooking.mode}</p>
+                            <p className={Styles.tutorStatusLine}><strong>Contact:</strong> {latestBooking.phone}</p>
+                            <p className={Styles.tutorStatusNote}>Our academic counselor will reach out on this number to confirm your exact slot.</p>
+                        </div>
+                    )}
+                </DialogContent>
+            </Dialog>
+
+            {/* Tutor Booking Modal */}
+            <Dialog
+                open={tutorDialogOpen}
+                onClose={() => !tutorSubmitting && setTutorDialogOpen(false)}
+                maxWidth="sm"
+                fullWidth
+                PaperProps={{
+                    className: Styles.modal,
+                }}
+            >
+                <DialogTitle className={Styles.modalHeader}>
+                    <div className={Styles.modalTitleWrapper}>
+                        <BookOpen className={Styles.modalIcon} />
+                        <span>Book a Learning Session</span>
+                    </div>
+                    <IconButton
+                        onClick={() => !tutorSubmitting && setTutorDialogOpen(false)}
+                        className={Styles.closeButton}
+                        disabled={tutorSubmitting}
+                    >
+                        <X size={20} />
+                    </IconButton>
+                </DialogTitle>
+                <DialogContent className={Styles.modalContent}>
+                    <form className={Styles.tutorForm} onSubmit={handleSubmitTutorBooking}>
+                        <div className={Styles.tutorFormRow}>
+                            <TextField
+                                label="Parent name"
+                                value={tutorForm.parentName}
+                                onChange={handleTutorFieldChange("parentName")}
+                                fullWidth
+                                size="small"
+                            />
+                            <TextField
+                                label="Student name"
+                                value={tutorForm.studentName}
+                                onChange={handleTutorFieldChange("studentName")}
+                                fullWidth
+                                size="small"
+                            />
+                        </div>
+
+                        <div className={Styles.tutorFormRow}>
+                            <TextField
+                                label="Grade"
+                                value={tutorForm.grade}
+                                onChange={handleTutorFieldChange("grade")}
+                                fullWidth
+                                size="small"
+                            />
+                            <TextField
+                                label="Contact number"
+                                value={tutorForm.phone}
+                                onChange={handleTutorFieldChange("phone")}
+                                fullWidth
+                                size="small"
+                                inputProps={{ maxLength: 10 }}
+                            />
+                        </div>
+
+                        <div className={Styles.tutorFormRow}>
+                            <TextField
+                                label="Preferred date"
+                                type="date"
+                                value={tutorForm.preferredDate}
+                                onChange={handleTutorFieldChange("preferredDate")}
+                                fullWidth
+                                size="small"
+                                InputLabelProps={{ shrink: true }}
+                            />
+                            <TextField
+                                select
+                                label="Preferred time slot"
+                                value={tutorForm.preferredTimeSlot}
+                                onChange={handleTutorFieldChange("preferredTimeSlot")}
+                                fullWidth
+                                size="small"
+                            >
+                                <MenuItem value="">Select a slot</MenuItem>
+                                <MenuItem value="4:00 PM - 5:00 PM">4:00 PM - 5:00 PM</MenuItem>
+                                <MenuItem value="5:00 PM - 6:00 PM">5:00 PM - 6:00 PM</MenuItem>
+                                <MenuItem value="6:00 PM - 7:00 PM">6:00 PM - 7:00 PM</MenuItem>
+                                <MenuItem value="Weekend batch">Weekend batch (Sat/Sun)</MenuItem>
+                            </TextField>
+                        </div>
+
+                        <TextField
+                            select
+                            label="Preferred mode"
+                            value={tutorForm.mode}
+                            onChange={handleTutorFieldChange("mode")}
+                            fullWidth
+                            size="small"
+                        >
+                            <MenuItem value="Online">Online</MenuItem>
+                            <MenuItem value="Offline (in-centre)">Offline (in-centre)</MenuItem>
+                        </TextField>
+
+                        <TextField
+                            label="Anything specific you want the tutor to focus on?"
+                            value={tutorForm.notes}
+                            onChange={handleTutorFieldChange("notes")}
+                            fullWidth
+                            size="small"
+                            multiline
+                            minRows={3}
+                        />
+
+                        {tutorError && (
+                            <div className={Styles.tutorError}>{tutorError}</div>
+                        )}
+
+                        <div className={Styles.tutorSubmitRow}>
+                            <span className={Styles.tutorHelper}>Our team will confirm your slot over WhatsApp/SMS.</span>
+                            <Button
+                                type="submit"
+                                variant="contained"
+                                disabled={tutorSubmitting}
+                            >
+                                {tutorSubmitting ? "Submitting..." : "Submit request"}
+                            </Button>
+                        </div>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
             {/* Question-wise Performance Modal */}
             <Dialog
                 open={questionModalOpen}
@@ -280,7 +801,7 @@ const QuizResult = () => {
                 <DialogContent className={Styles.modalContent}>
                     <div className={Styles.questionList}>
                         {perQuestionReport.map((q, index) => (
-                            <div key={q.questionId} className={Styles.questionItem}>
+                            <div key={`${q.questionId || 'q'}-${index}`} className={Styles.questionItem}>
                                 <div className={Styles.questionNumber}>Q{index + 1}</div>
                                 <div className={Styles.questionDetails}>
                                     <p className={Styles.questionText}>{q.question}</p>

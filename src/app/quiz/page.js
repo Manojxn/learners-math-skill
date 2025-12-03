@@ -21,10 +21,13 @@ import GetGrade9Question from "@/questionBook/Grade9/GetGrade9Question";
 import Timer from "@/components/Timer/Timer.component";
 import QuestionPalette from "@/components/QuestionPalette/QuestionPalette.component";
 
-
 const Quiz = () => {
     const [activeQuestionIndex, setActiveQuestionIndex] = useState(0);
     const [questionPaper, setQuestionPaper] = useState([])
+    const [remainingTime, setRemainingTime] = useState(1800);
+    const [hydrationDone, setHydrationDone] = useState(false);
+    const [hasStoredSession, setHasStoredSession] = useState(false);
+
     const timeTakeRef = useRef(null);
     const router = useRouter();
 
@@ -35,12 +38,47 @@ const Quiz = () => {
 
     const [quizContext, setQuizContext] = useContext(QuizSessionContext);
 
+    // Hydrate quiz state from localStorage on first mount (if available)
+    useEffect(() => {
+        try {
+            const stored = typeof window !== "undefined" ? window.localStorage.getItem("quizSession") : null;
+            if (!stored) return;
+            const parsed = JSON.parse(stored);
+            // Require at least userDetails; questionPaper may be empty and will
+            // be handled by the safety-net effect below.
+            if (!parsed || !parsed.userDetails) return;
+
+            setHasStoredSession(true);
+            setQuizContext(parsed);
+            if (Array.isArray(parsed.questionPaper)) {
+                setQuestionPaper(parsed.questionPaper);
+            }
+            if (typeof parsed.activeQuestionIndex === "number") {
+                setActiveQuestionIndex(parsed.activeQuestionIndex);
+            }
+            if (typeof parsed.remainingTime === "number") {
+                setRemainingTime(parsed.remainingTime);
+            }
+        } catch (e) {
+            // ignore malformed storage
+        } finally {
+            setHydrationDone(true);
+        }
+    }, [setQuizContext]);
+
     useEffect(() => {
         let gradeQuestionPaper = null;
 
         if (!quizContext.userDetails) {
             return
         }
+
+        // If we already have a questionPaper in context (e.g. after refresh), reuse it
+        if (quizContext.questionPaper && Array.isArray(quizContext.questionPaper) && quizContext.questionPaper.length > 0) {
+            setQuestionPaper(quizContext.questionPaper);
+            return;
+        }
+
         switch (quizContext.userDetails.grade) {
             case "Grade 1": {
                 gradeQuestionPaper = { ...GetGrade1Question };
@@ -149,19 +187,88 @@ const Quiz = () => {
         randomInt = getRandomInt(0, 9);
         const question30 = gradeQuestionPaper.q30[randomInt];
 
-        setQuestionPaper([question1, question2, question3, question4, question5, question6, question7, question8, question9, question10, question11, question12, question13, question14, question15, question16, question17, question18, question19, question20, question21, question22, question23, question24, question25, question26, question27, question28, question29, question30]);
-    }, [quizContext])
+        const generatedPaper = [question1, question2, question3, question4, question5, question6, question7, question8, question9, question10, question11, question12, question13, question14, question15, question16, question17, question18, question19, question20, question21, question22, question23, question24, question25, question26, question27, question28, question29, question30];
+        setQuestionPaper(generatedPaper);
+        setQuizContext(state => ({ ...state, questionPaper: generatedPaper }));
+
+        try {
+            if (typeof window !== "undefined" && quizContext.userDetails && questionPaper && questionPaper.length > 0) {
+                window.localStorage.setItem("quizSession", JSON.stringify({
+                    userDetails: quizContext.userDetails,
+                    questionPaper: generatedPaper,
+                    activeQuestionIndex: 0,
+                    remainingTime: 1800
+                }));
+            }
+        } catch (e) {
+            // ignore
+        }
+    }, [quizContext, setQuizContext])
 
     useEffect(() => {
+        if (!hydrationDone) return;
+        // If we already found a stored session, do not redirect.
+        if (hasStoredSession) return;
+
+        // Simple guard: if ANY quizSession exists in localStorage,
+        // treat it as an in-progress quiz and do not redirect.
+        try {
+            if (typeof window !== "undefined") {
+                const stored = window.localStorage.getItem("quizSession");
+                if (stored) return;
+            }
+        } catch (e) {
+            // ignore storage errors and fall back to context check
+        }
+
         if (!quizContext.userDetails) {
             router.replace("/");
             toast.warning("Please start the assessment from home page");
-            return
         }
-    }, [quizContext.userDetails])
+    }, [hydrationDone, hasStoredSession, quizContext.userDetails])
+
+    // Safety net: if hydration finished but questionPaper is still empty,
+    // try once more to restore it from localStorage. This covers any case
+    // where the first hydration effect did not run as expected.
+    useEffect(() => {
+        if (!hydrationDone) return;
+        if (questionPaper && questionPaper.length > 0) return;
+
+        try {
+            if (typeof window === "undefined") return;
+            const stored = window.localStorage.getItem("quizSession");
+            if (!stored) return;
+            const parsed = JSON.parse(stored);
+            if (!parsed || !Array.isArray(parsed.questionPaper) || parsed.questionPaper.length === 0) return;
+
+            setQuestionPaper(parsed.questionPaper);
+            if (typeof parsed.activeQuestionIndex === "number") {
+                setActiveQuestionIndex(parsed.activeQuestionIndex);
+            }
+            if (typeof parsed.remainingTime === "number") {
+                setRemainingTime(parsed.remainingTime);
+            }
+        } catch (e) {
+            // ignore
+        }
+    }, [hydrationDone, questionPaper])
 
     const getTimeTaken = (time) => {
         timeTakeRef.current = time;
+        setRemainingTime(time);
+
+        try {
+            if (typeof window !== "undefined" && quizContext.userDetails && questionPaper && questionPaper.length > 0) {
+                window.localStorage.setItem("quizSession", JSON.stringify({
+                    ...quizContext,
+                    questionPaper,
+                    activeQuestionIndex,
+                    remainingTime: time
+                }));
+            }
+        } catch (e) {
+            // ignore storage errors
+        }
     }
 
     const handleTimerFinished = (time) => {
@@ -173,6 +280,19 @@ const Quiz = () => {
         newQuestionPaper[activeQuestionIndex] = currentQuestion;
 
         setQuizContext(state => ({ ...state, questionPaper: newQuestionPaper }));
+
+        try {
+            if (typeof window !== "undefined" && quizContext.userDetails && questionPaper && questionPaper.length > 0) {
+                window.localStorage.setItem("quizSession", JSON.stringify({
+                    ...quizContext,
+                    questionPaper: newQuestionPaper,
+                    activeQuestionIndex,
+                    remainingTime: 0
+                }));
+            }
+        } catch (e) {
+            // ignore storage errors
+        }
         router.replace("quiz/quiz-result");
     }
 
@@ -185,9 +305,22 @@ const Quiz = () => {
         newQuestionPaper[activeQuestionIndex] = currentQuestion;
 
         setQuestionPaper(newQuestionPaper);
+        setQuizContext(state => ({ ...state, questionPaper: newQuestionPaper }));
+
+        try {
+            if (typeof window !== "undefined" && quizContext.userDetails && questionPaper && questionPaper.length > 0) {
+                window.localStorage.setItem("quizSession", JSON.stringify({
+                    ...quizContext,
+                    questionPaper: newQuestionPaper,
+                    activeQuestionIndex: (activeQuestionIndex + 1) >= questionPaper.length ? activeQuestionIndex : activeQuestionIndex + 1,
+                    remainingTime
+                }));
+            }
+        } catch (e) {
+            // ignore storage errors
+        }
 
         if ((activeQuestionIndex + 1) >= questionPaper.length) {
-            setQuizContext(state => ({ ...state, questionPaper: newQuestionPaper }));
             router.replace("quiz/quiz-result");
             return;
         }
@@ -196,13 +329,65 @@ const Quiz = () => {
 
     const handlePrevious = () => {
         if (activeQuestionIndex > 0) {
-            setActiveQuestionIndex(activeQuestionIndex - 1);
+            const newIndex = activeQuestionIndex - 1;
+            setActiveQuestionIndex(newIndex);
+
+            try {
+                if (typeof window !== "undefined" && quizContext.userDetails && questionPaper && questionPaper.length > 0) {
+                    window.localStorage.setItem("quizSession", JSON.stringify({
+                        ...quizContext,
+                        questionPaper,
+                        activeQuestionIndex: newIndex,
+                        remainingTime
+                    }));
+                }
+            } catch (e) {
+                // ignore storage errors
+            }
         }
     }
 
     const handleJumpToQuestion = (index) => {
         if (index >= 0 && index < questionPaper.length) {
             setActiveQuestionIndex(index);
+
+            try {
+                if (typeof window !== "undefined" && quizContext.userDetails && questionPaper && questionPaper.length > 0) {
+                    window.localStorage.setItem("quizSession", JSON.stringify({
+                        ...quizContext,
+                        questionPaper,
+                        activeQuestionIndex: index,
+                        remainingTime
+                    }));
+                }
+            } catch (e) {
+                // ignore storage errors
+            }
+        }
+    }
+
+    const handleAnswerChange = (answer) => {
+        if (!questionPaper[activeQuestionIndex]) return;
+        const currentQuestion = { ...questionPaper[activeQuestionIndex] };
+        currentQuestion.userAnswer = answer;
+
+        const newQuestionPaper = [...questionPaper];
+        newQuestionPaper[activeQuestionIndex] = currentQuestion;
+
+        setQuestionPaper(newQuestionPaper);
+        setQuizContext(state => ({ ...state, questionPaper: newQuestionPaper }));
+
+        try {
+            if (typeof window !== "undefined") {
+                window.localStorage.setItem("quizSession", JSON.stringify({
+                    ...quizContext,
+                    questionPaper: newQuestionPaper,
+                    activeQuestionIndex,
+                    remainingTime
+                }));
+            }
+        } catch (e) {
+            // ignore storage errors
         }
     }
 
@@ -242,6 +427,7 @@ const Quiz = () => {
                             onClick={handleNext}
                             onPrevious={handlePrevious}
                             onMarkForReview={handleMarkForReview}
+                            onAnswerChange={handleAnswerChange}
                             questionPaper={questionPaper}
                             activeQuestionIndex={activeQuestionIndex}
                             question={questionPaper[activeQuestionIndex].question}
@@ -258,6 +444,7 @@ const Quiz = () => {
                             onClick={handleNext}
                             onPrevious={handlePrevious}
                             onMarkForReview={handleMarkForReview}
+                            onAnswerChange={handleAnswerChange}
                             questionPaper={questionPaper}
                             activeQuestionIndex={activeQuestionIndex}
                             question={questionPaper[activeQuestionIndex].question}
@@ -272,6 +459,7 @@ const Quiz = () => {
                             onClick={handleNext}
                             onPrevious={handlePrevious}
                             onMarkForReview={handleMarkForReview}
+                            onAnswerChange={handleAnswerChange}
                             questionPaper={questionPaper}
                             activeQuestionIndex={activeQuestionIndex}
                             question={questionPaper[activeQuestionIndex].question}
@@ -285,7 +473,7 @@ const Quiz = () => {
             {/* Sidebar with Timer and Palette */}
             <div className={Styles.sidebarSection}>
                 <div className={Styles.timerSection}>
-                    <Timer timerFinished={handleTimerFinished} getTimeTaken={getTimeTaken} />
+                    <Timer timerFinished={handleTimerFinished} getTimeTaken={getTimeTaken} initialTime={remainingTime} />
                 </div>
                 <div className={Styles.paletteSection}>
                     {paletteComponent}

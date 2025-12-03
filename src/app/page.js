@@ -27,12 +27,34 @@ const Home = () => {
 
   const handleStartAssessment = async () => {
     if (user) {
-      // User is logged in
       const phoneNumber = user.phoneNumber ? user.phoneNumber.slice(-10) : "";
 
-      // Check if already attempted
+      const children = userData?.children || null;
+      const childKeys = children ? Object.keys(children) : [];
+      let activeChildId = childKeys[0] || null;
+
+      // If there are multiple children, prefer the one selected on the dashboard
+      if (childKeys.length > 1 && typeof window !== "undefined") {
+        const storedChildId = window.localStorage.getItem(`activeChild_${phoneNumber}`);
+        if (storedChildId && childKeys.includes(storedChildId)) {
+          activeChildId = storedChildId;
+        }
+      }
+
+      if (!children || !activeChildId) {
+        setAuthModalOpen(true);
+        return;
+      }
+
+      const activeChild = children[activeChildId];
+
+      // New session for this child: clear any previous quiz session so old grade/questions don't leak.
       try {
-        const reportRef = ref(firebaseDatabase, `NMD_2025/Reports/${phoneNumber}`);
+        if (typeof window !== "undefined") {
+          window.localStorage.removeItem("quizSession");
+        }
+
+        const reportRef = ref(firebaseDatabase, `NMD_2025/Reports/${phoneNumber}/${activeChildId}`);
         const snapshot = await get(reportRef);
         if (snapshot.exists()) {
           setAlreadyAttemptedModalOpen(true);
@@ -42,15 +64,14 @@ const Home = () => {
         console.error("Error checking report:", error);
       }
 
-      // Check if profile exists
-      if (userData) {
-        // Set context and go to quiz
-        setQuizContext({ userDetails: userData, questionPaper: null });
-        router.push("/quiz");
-      } else {
-        // User logged in but no profile (edge case), open modal to register
-        setAuthModalOpen(true);
-      }
+      const userDetails = {
+        ...activeChild,
+        phoneNumber,
+        childId: activeChildId,
+      };
+
+      setQuizContext({ userDetails, questionPaper: null });
+      router.push("/quiz");
     } else {
       // Not logged in, open auth modal
       setAuthModalOpen(true);
@@ -58,8 +79,24 @@ const Home = () => {
   };
 
   const handleAuthSuccess = (data) => {
-    // Called when user successfully logs in/registers via modal
-    setQuizContext({ userDetails: data, questionPaper: null });
+    const children = data?.children || null;
+    const childKeys = children ? Object.keys(children) : [];
+    const activeChildId = childKeys[0] || null;
+
+    if (!children || !activeChildId) {
+      return;
+    }
+
+    const activeChild = children[activeChildId];
+    const phoneNumber = data.parentPhone || "";
+
+    const userDetails = {
+      ...activeChild,
+      phoneNumber,
+      childId: activeChildId,
+    };
+
+    setQuizContext({ userDetails, questionPaper: null });
     router.push("/quiz");
   };
 
@@ -70,7 +107,7 @@ const Home = () => {
         <div className={Styles.contentContainer}>
           <div className={Styles.titleSection}>
             {/* <p className={Styles.nationalMathDay}></p> */}
-            <p className={Styles.tagline}>National Mathematics Day</p>
+            <p className={Styles.tagline}>National Mathematics Day 2025</p>
           </div>
           <h1>Math Skills Proficiency Test</h1>
           <p className={Styles.subtitle}>Discover Your Math Mastery Level</p>

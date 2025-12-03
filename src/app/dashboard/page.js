@@ -1,20 +1,33 @@
 "use client";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useContext } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useRouter } from "next/navigation";
 import Navigation from "@/components/Navigation/Navigation.component";
 import Footer from "@/components/Footer/Footer.component";
 import { firebaseDatabase } from "@/backend/firebaseHandler";
-import { ref, get } from "firebase/database";
+import { ref, get, set } from "firebase/database";
 import { User, BookOpen, Clock, Award, LogOut, ChevronRight } from "lucide-react";
-import { Button, CircularProgress, Card, CardContent } from "@mui/material";
+import { Button, CircularProgress, Card, CardContent, Dialog, DialogTitle, DialogContent, TextField, FormControl, InputLabel, Select, MenuItem } from "@mui/material";
 import Styles from "./Dashboard.module.css";
+import { QuizSessionContext } from "../context/QuizSessionContext";
 
 const Dashboard = () => {
-    const { user, userData, loading, logout } = useAuth();
+    const { user, userData, loading, logout, setUserData } = useAuth();
+    const [quizContext, setQuizContext] = useContext(QuizSessionContext);
     const router = useRouter();
     const [reports, setReports] = useState(null);
     const [fetchingReports, setFetchingReports] = useState(true);
+    const [reportsCache, setReportsCache] = useState({}); // key: childId -> report or null
+    const [activeChildId, setActiveChildId] = useState(null);
+
+    const [addChildOpen, setAddChildOpen] = useState(false);
+    const [childForm, setChildForm] = useState({
+        name: "",
+        email: "",
+        schoolName: "",
+        city: "",
+        grade: ""
+    });
 
     useEffect(() => {
         if (!loading && !user) {
@@ -22,16 +35,45 @@ const Dashboard = () => {
         }
     }, [user, loading, router]);
 
+    // Initialize active child based on userData and persisted preference
+    useEffect(() => {
+        if (!user || !userData || !userData.children) return;
+
+        const phoneKey = user.phoneNumber ? user.phoneNumber.slice(-10) : "";
+        const storedChildId = typeof window !== "undefined"
+            ? window.localStorage.getItem(`activeChild_${phoneKey}`)
+            : null;
+
+        const childKeys = Object.keys(userData.children || {});
+        if (storedChildId && childKeys.includes(storedChildId)) {
+            setActiveChildId(storedChildId);
+        } else if (childKeys.length > 0) {
+            setActiveChildId(childKeys[0]);
+        }
+    }, [user, userData]);
+
+    // Fetch reports for the selected child, with simple per-child caching
     useEffect(() => {
         const fetchReports = async () => {
-            if (user?.phoneNumber) {
+            if (user?.phoneNumber && activeChildId) {
+                setFetchingReports(true);
                 try {
-                    // Standardize to 10 digits
                     const phoneNumber = user.phoneNumber.slice(-10);
-                    const reportsRef = ref(firebaseDatabase, `NMD_2025/Reports/${phoneNumber}`);
+                    const reportsRef = ref(firebaseDatabase, `NMD_2025/Reports/${phoneNumber}/${activeChildId}`);
                     const snapshot = await get(reportsRef);
                     if (snapshot.exists()) {
-                        setReports(snapshot.val());
+                        const data = snapshot.val();
+                        setReports(data);
+                        setReportsCache((prev) => ({
+                            ...prev,
+                            [activeChildId]: data,
+                        }));
+                    } else {
+                        setReports(null);
+                        setReportsCache((prev) => ({
+                            ...prev,
+                            [activeChildId]: null,
+                        }));
                     }
                 } catch (error) {
                     console.error("Error fetching reports:", error);
@@ -40,11 +82,19 @@ const Dashboard = () => {
                 }
             }
         };
-
-        if (user) {
-            fetchReports();
+        if (user && activeChildId) {
+            // If we have a cached value for this child, use it immediately for snappy UI
+            if (reportsCache.hasOwnProperty(activeChildId)) {
+                setReports(reportsCache[activeChildId]);
+                setFetchingReports(false);
+            } else {
+                fetchReports();
+            }
         }
-    }, [user]);
+    }, [user, activeChildId, reportsCache]);
+
+    const children = userData?.children || null;
+    const activeChild = children && activeChildId ? children[activeChildId] : null;
 
     if (loading || !user) {
         return (
@@ -59,6 +109,71 @@ const Dashboard = () => {
         router.replace("/");
     };
 
+    const handleChildChange = (event) => {
+        const newChildId = event.target.value;
+        setActiveChildId(newChildId);
+        if (user?.phoneNumber) {
+            const phoneKey = user.phoneNumber.slice(-10);
+            if (typeof window !== "undefined") {
+                window.localStorage.setItem(`activeChild_${phoneKey}`, newChildId);
+            }
+        }
+    };
+
+    const handleOpenAddChild = () => {
+        setChildForm({
+            name: "",
+            email: "",
+            schoolName: "",
+            city: "",
+            grade: ""
+        });
+        setAddChildOpen(true);
+    };
+
+    const handleSaveChild = async () => {
+        if (!user?.phoneNumber || !userData) return;
+
+        const { name, schoolName, city, grade } = childForm;
+        if (!name || !schoolName || !city || !grade) {
+            return;
+        }
+
+        const phoneNumber = user.phoneNumber.slice(-10);
+        const childId = `child_${Date.now()}`;
+        const childProfile = {
+            ...childForm,
+            phoneNumber,
+            createdAt: new Date().toISOString()
+        };
+
+        try {
+            const childRef = ref(firebaseDatabase, `NMD_2025/Registrations/${phoneNumber}/children/${childId}`);
+            await set(childRef, childProfile);
+
+            setUserData((prev) => {
+                const prevChildren = prev?.children || {};
+                return {
+                    ...(prev || {}),
+                    parentPhone: phoneNumber,
+                    children: {
+                        ...prevChildren,
+                        [childId]: childProfile
+                    }
+                };
+            });
+
+            setActiveChildId(childId);
+            const phoneKey = phoneNumber;
+            if (typeof window !== "undefined") {
+                window.localStorage.setItem(`activeChild_${phoneKey}`, childId);
+            }
+            setAddChildOpen(false);
+        } catch (error) {
+            console.error("Error saving child profile:", error);
+        }
+    };
+
     return (
         <div className={Styles.pageWrapper}>
             <Navigation />
@@ -70,9 +185,36 @@ const Dashboard = () => {
                         <div className={Styles.avatar}>
                             <User size={40} color="white" />
                         </div>
+
+                    {children && (
+                        <div className={Styles.childSelectorRow}>
+                            <FormControl size="small" className={Styles.childSelector}>
+                                <InputLabel>Child Profile</InputLabel>
+                                <Select
+                                    value={activeChildId || ""}
+                                    label="Child Profile"
+                                    onChange={handleChildChange}
+                                >
+                                    {Object.entries(children).map(([id, child]) => (
+                                        <MenuItem key={id} value={id}>
+                                            {child.name} ({child.grade})
+                                        </MenuItem>
+                                    ))}
+                                </Select>
+                            </FormControl>
+                            <Button
+                                variant="outlined"
+                                onClick={handleOpenAddChild}
+                                disabled={Object.keys(children).length >= 3}
+                                className={Styles.addChildButton}
+                            >
+                                Add Child
+                            </Button>
+                        </div>
+                    )}
                         <div className={Styles.profileInfo}>
-                            <h1>{userData?.name || "Student"}</h1>
-                            <p>{userData?.grade} • {userData?.schoolName}</p>
+                            <h1>{activeChild?.name || "Student"}</h1>
+                            <p>{activeChild?.grade} • {activeChild?.schoolName}</p>
                         </div>
                         <Button
                             variant="outlined"
@@ -107,10 +249,13 @@ const Dashboard = () => {
                 <section className={Styles.reportsSection}>
                     <h2>Assessment History</h2>
 
-                    {fetchingReports ? (
-                        <div className={Styles.loader}><CircularProgress size={24} /></div>
+                    {fetchingReports && !reports ? (
+                        <div className={Styles.loader}>
+                            <CircularProgress size={24} />
+                            <div className={Styles.loaderText}>Loading report...</div>
+                        </div>
                     ) : reports ? (
-                        <Card className={Styles.reportCard}>
+                        <Card className={`${Styles.reportCard} ${fetchingReports ? Styles.reportCardLoading : ""}`}>
                             <CardContent className={Styles.reportContent}>
                                 <div className={Styles.reportInfo}>
                                     <div className={Styles.reportIcon}>
@@ -144,7 +289,27 @@ const Dashboard = () => {
                             <Button
                                 variant="contained"
                                 className={Styles.startBtn}
-                                onClick={() => router.push("/")}
+                                onClick={() => {
+                                    if (!user || !activeChild || !user.phoneNumber) {
+                                        router.push("/");
+                                        return;
+                                    }
+                                    try {
+                                        if (typeof window !== "undefined") {
+                                            window.localStorage.removeItem("quizSession");
+                                        }
+                                    } catch (e) {
+                                        // ignore storage errors
+                                    }
+                                    const phoneNumber = user.phoneNumber.slice(-10);
+                                    const userDetails = {
+                                        ...activeChild,
+                                        phoneNumber,
+                                        childId: activeChildId,
+                                    };
+                                    setQuizContext({ userDetails, questionPaper: null });
+                                    router.push("/quiz");
+                                }}
                             >
                                 Start Assessment
                             </Button>
@@ -154,6 +319,70 @@ const Dashboard = () => {
             </div>
 
             <Footer />
+
+            <Dialog
+                open={addChildOpen}
+                onClose={() => setAddChildOpen(false)}
+                maxWidth="sm"
+                fullWidth
+            >
+                <DialogTitle>Add Child Profile</DialogTitle>
+                <DialogContent>
+                    <div className={Styles.addChildForm}>
+                        <TextField
+                            fullWidth
+                            label="Full Name"
+                            margin="normal"
+                            value={childForm.name}
+                            onChange={(e) => setChildForm({ ...childForm, name: e.target.value })}
+                        />
+                        <TextField
+                            fullWidth
+                            label="Email (optional)"
+                            type="email"
+                            margin="normal"
+                            value={childForm.email}
+                            onChange={(e) => setChildForm({ ...childForm, email: e.target.value })}
+                        />
+                        <TextField
+                            fullWidth
+                            label="School Name"
+                            margin="normal"
+                            value={childForm.schoolName}
+                            onChange={(e) => setChildForm({ ...childForm, schoolName: e.target.value })}
+                        />
+                        <TextField
+                            fullWidth
+                            label="City"
+                            margin="normal"
+                            value={childForm.city}
+                            onChange={(e) => setChildForm({ ...childForm, city: e.target.value })}
+                        />
+                        <FormControl fullWidth margin="normal">
+                            <InputLabel>Grade</InputLabel>
+                            <Select
+                                value={childForm.grade}
+                                label="Grade"
+                                onChange={(e) => setChildForm({ ...childForm, grade: e.target.value })}
+                            >
+                                {[...Array(10)].map((_, i) => (
+                                    <MenuItem key={i + 1} value={`Grade ${i + 1}`}>
+                                        Grade {i + 1}
+                                    </MenuItem>
+                                ))}
+                            </Select>
+                        </FormControl>
+                        <Button
+                            variant="contained"
+                            onClick={handleSaveChild}
+                            disabled={!childForm.name || !childForm.schoolName || !childForm.city || !childForm.grade}
+                            sx={{ mt: 2 }}
+                        >
+                            Save Child
+                        </Button>
+                    </div>
+                </DialogContent>
+            </Dialog>
         </div>
     );
 };

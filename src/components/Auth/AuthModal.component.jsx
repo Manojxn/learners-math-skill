@@ -98,10 +98,28 @@ const AuthModal = ({ open, onClose, onSuccess }) => {
 
             if (snapshot.exists()) {
                 // User exists, login success
-                const userData = snapshot.val();
-                setUserData(userData);
+                const rawData = snapshot.val();
+
+                // Normalize to multi-child format to match AuthContext
+                // Legacy: single profile object
+                // New: { parentPhone, children: { childId: { ...profile } } }
+                let normalizedData;
+                if (rawData && rawData.children) {
+                    normalizedData = rawData;
+                } else if (rawData) {
+                    normalizedData = {
+                        parentPhone: phoneNumber,
+                        children: {
+                            default: rawData
+                        }
+                    };
+                } else {
+                    normalizedData = null;
+                }
+
+                setUserData(normalizedData);
                 toast.success("Logged in successfully!");
-                onSuccess && onSuccess(userData);
+                onSuccess && onSuccess(normalizedData);
                 onClose();
             } else {
                 // User does not exist, move to registration
@@ -117,17 +135,26 @@ const AuthModal = ({ open, onClose, onSuccess }) => {
 
     const handleRegister = async () => {
         const { name, email, schoolName, city, grade } = registrationData;
-        if (!name || !email || !schoolName || !city || !grade) {
+        // Email is optional; other fields are required
+        if (!name || !schoolName || !city || !grade) {
             toast.error("Please fill all fields");
             return;
         }
 
         setLoading(true);
         try {
-            const userData = {
+            const childId = "default";
+            const childProfile = {
                 ...registrationData,
                 phoneNumber: phoneNumber,
                 createdAt: new Date().toISOString()
+            };
+
+            const userData = {
+                parentPhone: phoneNumber,
+                children: {
+                    [childId]: childProfile
+                }
             };
 
             await set(ref(firebaseDatabase, `NMD_2025/Registrations/${phoneNumber}`), userData);

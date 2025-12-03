@@ -4,22 +4,37 @@ import Styles from "./TypeUserInput.module.css";
 import { Button, Input } from "@mui/material";
 import { ArrowLeft, ArrowRight, Check, Flag } from "lucide-react";
 
-const TypeUserInput = ({ onClick, onPrevious, onMarkForReview, questionPaper, activeQuestionIndex, topic, question, grade, timeTakeRef }) => {
+const TypeUserInput = ({ onClick, onPrevious, onMarkForReview, onAnswerChange, questionPaper, activeQuestionIndex, topic, question, grade, timeTakeRef }) => {
 
     const [inputValue, setInputValue] = useState("");
     const isLastQuestion = questionPaper && activeQuestionIndex === questionPaper.length - 1;
     const isMarkedForReview = questionPaper && questionPaper[activeQuestionIndex]?.markedForReview || false;
 
     const handleChange = (character) => {
-        setInputValue(state => `${state}${character}`)
+        setInputValue((state) => {
+            const next = `${state}${character}`;
+            if (onAnswerChange) {
+                onAnswerChange(next);
+            }
+            return next;
+        });
     }
 
     const handleReset = () => {
-        setInputValue("")
+        setInputValue("");
+        if (onAnswerChange) {
+            onAnswerChange("");
+        }
     }
 
     const handleBackspace = () => {
-        setInputValue(state => state.slice(0, -1))
+        setInputValue((state) => {
+            const next = state.slice(0, -1);
+            if (onAnswerChange) {
+                onAnswerChange(next);
+            }
+            return next;
+        });
     }
 
     useEffect(() => {

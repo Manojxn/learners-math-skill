@@ -22,7 +22,26 @@ export const AuthProvider = ({ children }) => {
                     const userRef = ref(firebaseDatabase, `NMD_2025/Registrations/${phoneNumber}`);
                     const snapshot = await get(userRef);
                     if (snapshot.exists()) {
-                        setUserData(snapshot.val());
+                        const rawData = snapshot.val();
+
+                        // Normalize to support multiple child profiles per phone number.
+                        // Legacy shape: a single profile object at the root.
+                        // New shape: { parentPhone, children: { childId: { ...profile } } }
+                        let normalizedData;
+                        if (rawData && rawData.children) {
+                            normalizedData = rawData;
+                        } else if (rawData) {
+                            normalizedData = {
+                                parentPhone: phoneNumber,
+                                children: {
+                                    default: rawData
+                                }
+                            };
+                        } else {
+                            normalizedData = null;
+                        }
+
+                        setUserData(normalizedData);
                     } else {
                         setUserData(null); // User authenticated but profile not created yet
                     }

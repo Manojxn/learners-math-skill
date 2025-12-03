@@ -4,7 +4,7 @@ import Styles from "./TypeMCQ.module.css";
 import { Button, FormControlLabel, Radio, RadioGroup } from "@mui/material";
 import { ArrowLeft, ArrowRight, Check, Flag } from "lucide-react";
 
-const TypeMCQ = ({ onClick, onPrevious, onMarkForReview, questionPaper, activeQuestionIndex, options, topic, question, grade, timeTakeRef }) => {
+const TypeMCQ = ({ onClick, onPrevious, onMarkForReview, onAnswerChange, questionPaper, activeQuestionIndex, options, topic, question, grade, timeTakeRef }) => {
 
     const [selectedOption, setSelectedOption] = React.useState(null);
     const isLastQuestion = questionPaper && activeQuestionIndex === questionPaper.length - 1;
@@ -46,7 +46,13 @@ const TypeMCQ = ({ onClick, onPrevious, onMarkForReview, questionPaper, activeQu
 
             {/* Column 2: Options */}
             <div className={Styles.optionsColumn}>
-                <RadioGroup className={Styles.optionContainer} onChange={(e) => setSelectedOption(e.target.value)} value={selectedOption}>
+                <RadioGroup className={Styles.optionContainer} onChange={(e) => {
+                    const value = e.target.value;
+                    setSelectedOption(value);
+                    if (onAnswerChange) {
+                        onAnswerChange(value);
+                    }
+                }} value={selectedOption}>
                     {options.map((option) => (
                         <FormControlLabel key={option.value} value={option.value} label={option.label} control={<Radio />} />
                     ))}

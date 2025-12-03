@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Drawer, Button, IconButton, Typography, Box } from '@mui/material';
 import { Grid, X } from 'lucide-react';
 import Styles from './QuestionPalette.module.css';
 
 const QuestionPalette = ({ questions, activeQuestionIndex, onSelect }) => {
     const [isOpen, setIsOpen] = useState(false);
+    const gridRef = useRef(null);
 
     const toggleDrawer = (open) => (event) => {
         if (event.type === 'keydown' && (event.key === 'Tab' || event.key === 'Shift')) {
@@ -24,7 +25,7 @@ const QuestionPalette = ({ questions, activeQuestionIndex, onSelect }) => {
                 )}
             </div>
 
-            <div className={Styles.gridContainer}>
+            <div className={Styles.gridContainer} ref={gridRef}>
                 {questions.map((q, index) => {
                     const isCompleted = q.userAnswer !== null && q.userAnswer !== undefined && q.userAnswer !== "";
                     const isActive = index === activeQuestionIndex;
@@ -44,6 +45,7 @@ const QuestionPalette = ({ questions, activeQuestionIndex, onSelect }) => {
                         <button
                             key={index}
                             className={className}
+                            data-index={index}
                             onClick={() => {
                                 onSelect(index);
                                 if (onClose) onClose();
@@ -76,6 +78,14 @@ const QuestionPalette = ({ questions, activeQuestionIndex, onSelect }) => {
         </>
     );
 
+    useEffect(() => {
+        if (!gridRef.current) return;
+        const button = gridRef.current.querySelector(`[data-index="${activeQuestionIndex}"]`);
+        if (button && typeof button.scrollIntoView === 'function') {
+            button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+    }, [activeQuestionIndex]);
+
     return (
         <>
             {/* Desktop View: Expanded Palette */}
@@ -86,16 +96,21 @@ const QuestionPalette = ({ questions, activeQuestionIndex, onSelect }) => {
             {/* Mobile View: Button + Drawer */}
             <div className={Styles.mobilePalette}>
                 <Button
-                    variant="outlined"
+                    variant="contained"
                     startIcon={<Grid size={20} />}
                     onClick={toggleDrawer(true)}
                     className={Styles.paletteButton}
                     sx={{
-                        color: 'white',
-                        borderColor: 'rgba(255, 255, 255, 0.5)',
+                        backgroundColor: '#2563eb',
+                        color: '#ffffff',
+                        borderColor: 'transparent',
+                        borderRadius: '999px',
+                        textTransform: 'none',
+                        fontWeight: 600,
+                        px: 2.5,
+                        py: 0.75,
                         '&:hover': {
-                            borderColor: 'white',
-                            backgroundColor: 'rgba(255, 255, 255, 0.1)',
+                            backgroundColor: '#1d4ed8',
                         }
                     }}
                 >

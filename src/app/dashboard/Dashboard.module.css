@@ -63,6 +63,21 @@
     font-size: 1.1rem;
 }
 
+.childSelectorRow {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.childSelector {
+    min-width: 200px;
+}
+
+.addChildButton {
+    text-transform: none !important;
+}
+
 .statsGrid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
@@ -105,10 +120,29 @@
     color: #1a1a1a;
 }
 
+.loader {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 0;
+    color: #666;
+    gap: 8px;
+}
+
+.loaderText {
+    font-size: 0.9rem;
+}
+
 .reportCard {
     border-radius: 12px !important;
     box-shadow: 0 2px 12px rgba(0, 0, 0, 0.05) !important;
     transition: transform 0.2s;
+}
+
+.reportCardLoading {
+    opacity: 0.6;
+    pointer-events: none;
 }
 
 .reportCard:hover {
@@ -196,7 +230,13 @@
 @media (max-width: 768px) {
     .profileHeader {
         flex-direction: column;
-        text-align: center;
+        align-items: flex-start;
+        text-align: left;
+    }
+
+    .childSelectorRow {
+        width: 100%;
+        justify-content: flex-start;
     }
 
     .reportContent {
